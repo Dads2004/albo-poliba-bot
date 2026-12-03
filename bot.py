@@ -18,6 +18,8 @@ Variabili d'ambiente:
   STATE_FILE         default state.json
   MAX_NEW_PER_RUN    default 25 (le altre vengono inviate al giro successivo)
   SEND_FILES         default 1 (0 = solo messaggio con link, senza file)
+  LISTEN_SECONDS     default 0; se > 0 dopo il controllo resta in ascolto dei comandi
+                     per questi secondi, ricontrollando l'albo ogni RECHECK_SECONDS
 """
 from __future__ import annotations
 
@@ -43,6 +45,9 @@ TG_API = os.environ.get("TELEGRAM_API", "https://api.telegram.org")
 FIXED_CHATS = [c.strip() for c in os.environ.get("TELEGRAM_CHAT_ID", "").split(",") if c.strip()]
 MAX_NEW_PER_RUN = int(os.environ.get("MAX_NEW_PER_RUN", "25"))
 SEND_FILES = os.environ.get("SEND_FILES", "1") != "0"
+LISTEN_SECONDS = int(os.environ.get("LISTEN_SECONDS", "0"))  # resta in ascolto dei comandi
+RECHECK_SECONDS = int(os.environ.get("RECHECK_SECONDS", "300"))  # ricontrollo albo durante l'ascolto
+START_TIME = time.time()
 TG_MAX_UPLOAD = 49 * 1024 * 1024  # limite Bot API: 50 MB
 UA = "Mozilla/5.0 (compatible; AlboPolibaBot/1.0)"
 
@@ -400,9 +405,9 @@ WELCOME = (
 )
 
 
-def handle_updates(state: dict, atti: list[Atto] | None) -> None:
+def handle_updates(state: dict, atti: list[Atto] | None, poll: int = 0) -> None:
     try:
-        updates = tg("getUpdates", {"offset": state.get("update_offset", 0), "timeout": 0,
+        updates = tg("getUpdates", {"offset": state.get("update_offset", 0), "timeout": poll,
                                     "allowed_updates": json.dumps(["message"])})
     except TelegramError as e:
         log(f"getUpdates: {e}")
@@ -480,14 +485,23 @@ def main() -> int:
             except TelegramError as e:
                 log(f"{chat}: {e}")
         save_state(state)
-        return 0
+    else:
+        process(state, atti)
 
+    listen(state, atti)
+    save_state(state)
+    return 0
+
+
+def process(state: dict, atti: list[Atto]) -> None:
+    """Invia le nuove pubblicazioni e gli annullamenti."""
+    seen: dict = state.setdefault("seen", {})
     destinatari = chats(state)
     nuovi = sorted((a for a in atti if a.key not in seen), key=lambda x: x.key)
     if not destinatari:
         log("nessun destinatario: scrivi /start al bot o imposta TELEGRAM_CHAT_ID")
         save_state(state)
-        return 0
+        return
 
     log(f"nuove pubblicazioni: {len(nuovi)}")
     errori = 0
@@ -527,8 +541,28 @@ def main() -> int:
         log(f"{len(nuovi) - MAX_NEW_PER_RUN} pubblicazioni rimandate al prossimo giro")
     if errori:
         log(f"invii falliti: {errori}")
-    return 0
 
+
+def listen(state: dict, atti: list[Atto]) -> None:
+    """Resta in ascolto dei comandi (long polling) fino a LISTEN_SECONDS dall'avvio."""
+    if LISTEN_SECONDS <= 0:
+        return
+    fine = START_TIME + LISTEN_SECONDS
+    prossimo_controllo = time.time() + RECHECK_SECONDS
+    log(f"in ascolto dei comandi per {int(fine - time.time())} s")
+    while (resto := fine - time.time()) > 5:
+        t0 = time.time()
+        handle_updates(state, atti, poll=int(min(50, resto - 3)))
+        save_state(state)
+        if time.time() >= prossimo_controllo:
+            try:
+                atti[:] = fetch_albo()
+                process(state, atti)
+            except Exception as e:  # noqa: BLE001
+                log(f"ricontrollo albo fallito: {e}")
+            prossimo_controllo = time.time() + RECHECK_SECONDS
+        if time.time() - t0 < 1:
+            time.sleep(1)
 
 if __name__ == "__main__":
     sys.exit(main())
