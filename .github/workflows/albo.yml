@@ -18,6 +18,8 @@ jobs:
     timeout-minutes: 9
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main   # stato più recente, non quello del momento dell'avvio (evita invii doppi)
 
       - uses: actions/setup-python@v5
         with:
