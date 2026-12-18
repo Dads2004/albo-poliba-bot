@@ -171,7 +171,9 @@ def load_state() -> dict:
 def save_state(state: dict) -> None:
     # tiene solo le chiavi degli ultimi ~3 anni per non far crescere il file
     min_year = int(time.strftime("%Y")) - 2
-    state["seen"] = {k: v for k, v in state["seen"].items() if int(k[:4] or 0) >= min_year}
+    # modifica il dizionario sul posto: chi ne tiene un riferimento (es. process) resta allineato
+    for k in [k for k in state["seen"] if int(k[:4] or 0) < min_year]:
+        del state["seen"][k]
     STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8")
 
 
